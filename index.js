@@ -293,7 +293,8 @@ function stopRecording() {
 
 // ========== API FUNCTIONS ==========
 
-const startInterviewApiUrl = "http://127.0.0.1:5001/start-interview";
+const API_BASE_URL = window.location.protocol === "file:" ? "http://127.0.0.1:5001" : "";
+const startInterviewApiUrl = `${API_BASE_URL}/start-interview`;
 
 
 async function startInterview() {
@@ -328,7 +329,7 @@ async function startInterview() {
     }
 }
 
-const submitAnswerApiUrl = "http://127.0.0.1:5001/submit-answer";
+const submitAnswerApiUrl = `${API_BASE_URL}/submit-answer`;
 
 
 async function submitAnswer() {
@@ -401,7 +402,7 @@ async function endInterview() {
     await getFeedback();
 }
 
-const getFeedbackApiUrl = "http://127.0.0.1:5001/get-feedback";
+const getFeedbackApiUrl = `${API_BASE_URL}/get-feedback`;
 
 async function getFeedback() {
     showFeedbackSection();

@@ -6,3 +6,4 @@ langchain
 langgraph
 langchain-google-genai
 assemblyai
+gunicorn

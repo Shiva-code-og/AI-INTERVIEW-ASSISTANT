@@ -1,5 +1,4 @@
-from flask import config
-from flask import Flask,request,jsonify
+from flask import Flask, request, jsonify, send_from_directory
 import tempfile
 from flask_cors import CORS
 from dotenv import load_dotenv
@@ -55,6 +54,16 @@ Keep it short, conversational, and adaptive!"""
 
 app = Flask(__name__)
 CORS(app, expose_headers=["X-Question-Number"])
+
+
+@app.route("/")
+def serve_index():
+    return send_from_directory(".", "index.html")
+
+
+@app.route("/index.js")
+def serve_js():
+    return send_from_directory(".", "index.js")
 
 
 def stream_audio(text):
@@ -179,5 +188,8 @@ def get_feedback():
         cleaned = cleaned.split("```")[1].replace("json","").strip()
     feedback = json.loads(cleaned)
     return jsonify({"success":True , "feedback" : feedback})
-    
-app.run(debug=True, port=5001) 
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5001))
+    app.run(host="0.0.0.0", port=port)
