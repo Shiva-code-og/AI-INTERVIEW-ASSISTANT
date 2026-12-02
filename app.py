@@ -66,6 +66,21 @@ def serve_js():
     return send_from_directory(".", "index.js")
 
 
+def extract_text(content):
+    """Normalize LangChain message content (str or list of blocks) to a plain string."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and "text" in block:
+                parts.append(block["text"])
+        return "".join(parts)
+    return str(content)
+
+
 def build_audio_response(text, extra_headers=None):
     BASE_URL = "https://global.api.murf.ai/v1/speech/stream"
     payload = {
@@ -128,7 +143,7 @@ def start_interview():
             {"role": "user", "content": f"Start the interview with a warm greeting and ask the first question about {current_subject}. Keep it SHORT (1-2 sentences)."}
         ]
     }, config=config)
-    question = response["messages"][-1].content
+    question = extract_text(response["messages"][-1].content)
     print(f"\n[Question {question_count}] {question}")
     return build_audio_response(question)
 
@@ -171,7 +186,7 @@ def submit_answer() :
         },
         config=config
     )
-    question = response["messages"][-1].content 
+    question = extract_text(response["messages"][-1].content)
     return build_audio_response(question, {"X-Question-Number": str(question_count)})
 
 
@@ -197,7 +212,7 @@ def get_feedback():
         }
         ]
     }, config=config)
-    text = response["messages"][-1].content
+    text = extract_text(response["messages"][-1].content)
     cleaned = text.strip()
     if "```" in cleaned : 
         cleaned = cleaned.split("```")[1].replace("json","").strip()
