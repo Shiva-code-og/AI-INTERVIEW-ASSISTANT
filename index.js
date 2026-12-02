@@ -154,16 +154,28 @@ function resetToWelcome() {
 
 // ========== AUDIO FUNCTIONS ==========
 
+function decodeBase64Line(line) {
+    const binaryString = atob(line.trim());
+    const bytes = new Uint8Array(binaryString.length);
+    for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+    }
+    return bytes;
+}
+
 function handleAudioStream(response, onComplete) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let mediaSource = new MediaSource();
-    let audioUrl = URL.createObjectURL(mediaSource);
-    let sourceBuffer;
-    let queue = [];
-    let isSourceBufferReady = false;
+    const supportsMSE =
+        typeof MediaSource !== "undefined" &&
+        MediaSource.isTypeSupported("audio/mpeg");
 
-    // Only show speaking bubble when actually streaming audio
+    let lineBuffer = "";
+    let isStreamDone = false;
+    let hasStartedPlayback = false;
+    let audioUrl = null;
+
+    // Show speaking bubble while streaming/playing audio
     speakingBubble.classList.remove("hidden");
     isSpeaking = true;
     recordBtn.disabled = true;
@@ -173,70 +185,171 @@ function handleAudioStream(response, onComplete) {
         currentAudio.pause();
         currentAudio = null;
     }
-    currentAudio = new Audio(audioUrl);
-    currentAudio.play().catch(() => {});
 
-    mediaSource.addEventListener("sourceopen", () => {
-        sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
-        isSourceBufferReady = true;
-        while (queue.length > 0 && !sourceBuffer.updating) {
-            sourceBuffer.appendBuffer(queue.shift());
+    const audioEl = new Audio();
+    currentAudio = audioEl;
+
+    function cleanupPlayback(enableMic = true) {
+        isSpeaking = false;
+        speakingBubble.classList.add("hidden");
+        if (enableMic) {
+            enableRecording();
         }
-        sourceBuffer.addEventListener("updateend", () => {
-            if (queue.length > 0 && !sourceBuffer.updating) {
-                sourceBuffer.appendBuffer(queue.shift());
-            }
-        });
-    });
+        if (audioUrl) {
+            URL.revokeObjectURL(audioUrl);
+            audioUrl = null;
+        }
+    }
 
-    function processChunk({ done, value }) {
-        console.log("Processing chunk:", value, done);
-        if (done) {
-            if (mediaSource.readyState === "open") {
+    audioEl.onended = () => cleanupPlayback(true);
+    audioEl.onerror = (e) => {
+        console.error("Audio playback error:", e, audioEl.error);
+        cleanupPlayback(true);
+    };
+
+    function tryPlay() {
+        if (hasStartedPlayback) return;
+        hasStartedPlayback = true;
+        audioEl.play().catch((err) => {
+            hasStartedPlayback = false;
+            console.warn("Audio play() blocked or failed:", err);
+        });
+    }
+
+    if (supportsMSE) {
+        const mediaSource = new MediaSource();
+        audioUrl = URL.createObjectURL(mediaSource);
+        audioEl.src = audioUrl;
+
+        let sourceBuffer = null;
+        const queue = [];
+        let isSourceBufferReady = false;
+
+        function maybeEndStream() {
+            if (
+                isStreamDone &&
+                queue.length === 0 &&
+                sourceBuffer &&
+                !sourceBuffer.updating &&
+                mediaSource.readyState === "open"
+            ) {
                 try {
                     mediaSource.endOfStream();
-                } catch (e) {}
+                } catch (e) {
+                    console.warn("endOfStream error:", e);
+                }
             }
-            if (onComplete) onComplete();
-            return;
         }
-        const textChunk = decoder.decode(value, { stream: true });
-        textChunk.split("\n").forEach((line) => {
-            if (line.trim()) {
+
+        function appendNext() {
+            if (!isSourceBufferReady || !sourceBuffer || sourceBuffer.updating) {
+                return;
+            }
+            if (queue.length > 0) {
                 try {
-                    const binaryString = atob(line);
-                    const bytes = new Uint8Array(binaryString.length);
-                    for (let i = 0; i < binaryString.length; i++) {
-                        bytes[i] = binaryString.charCodeAt(i);
+                    sourceBuffer.appendBuffer(queue.shift());
+                    tryPlay();
+                } catch (e) {
+                    console.error("SourceBuffer append error:", e);
+                }
+            } else {
+                maybeEndStream();
+            }
+        }
+
+        mediaSource.addEventListener("sourceopen", () => {
+            try {
+                sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
+            } catch (e) {
+                console.error("addSourceBuffer failed:", e);
+                cleanupPlayback(true);
+                return;
+            }
+            isSourceBufferReady = true;
+            sourceBuffer.addEventListener("updateend", appendNext);
+            appendNext();
+        });
+
+        function processChunk({ done, value }) {
+            if (done) {
+                if (lineBuffer.trim()) {
+                    try {
+                        queue.push(decodeBase64Line(lineBuffer));
+                    } catch (e) {
+                        console.error("Final base64 decode error:", e);
                     }
-                    if (isSourceBufferReady && !sourceBuffer.updating) {
-                        sourceBuffer.appendBuffer(bytes);
-                    } else {
-                        queue.push(bytes);
-                    }
+                    lineBuffer = "";
+                }
+                isStreamDone = true;
+                appendNext();
+                if (onComplete) onComplete();
+                return;
+            }
+
+            lineBuffer += decoder.decode(value, { stream: true });
+            const lines = lineBuffer.split("\n");
+            lineBuffer = lines.pop() ?? "";
+
+            for (const line of lines) {
+                if (!line.trim()) continue;
+                try {
+                    queue.push(decodeBase64Line(line));
                 } catch (e) {
                     console.error("Base64 decode error:", e);
                 }
             }
-        });
+
+            appendNext();
+            reader.read().then(processChunk);
+        }
+
         reader.read().then(processChunk);
+    } else {
+        // Fallback for browsers without audio/mpeg MediaSource support (e.g., Safari/iOS)
+        const audioChunks = [];
+
+        function processFallbackChunk({ done, value }) {
+            if (done) {
+                if (lineBuffer.trim()) {
+                    try {
+                        audioChunks.push(decodeBase64Line(lineBuffer));
+                    } catch (e) {
+                        console.error("Final base64 decode error:", e);
+                    }
+                    lineBuffer = "";
+                }
+                if (audioChunks.length === 0) {
+                    console.error("No audio chunks received from server.");
+                    cleanupPlayback(true);
+                    if (onComplete) onComplete();
+                    return;
+                }
+                const blob = new Blob(audioChunks, { type: "audio/mpeg" });
+                audioUrl = URL.createObjectURL(blob);
+                audioEl.src = audioUrl;
+                tryPlay();
+                if (onComplete) onComplete();
+                return;
+            }
+
+            lineBuffer += decoder.decode(value, { stream: true });
+            const lines = lineBuffer.split("\n");
+            lineBuffer = lines.pop() ?? "";
+
+            for (const line of lines) {
+                if (!line.trim()) continue;
+                try {
+                    audioChunks.push(decodeBase64Line(line));
+                } catch (e) {
+                    console.error("Base64 decode error:", e);
+                }
+            }
+
+            reader.read().then(processFallbackChunk);
+        }
+
+        reader.read().then(processFallbackChunk);
     }
-
-    reader.read().then(processChunk);
-
-    currentAudio.onended = () => {
-        isSpeaking = false;
-        speakingBubble.classList.add("hidden");
-        enableRecording();
-        URL.revokeObjectURL(audioUrl);
-    };
-
-    currentAudio.onerror = () => {
-        isSpeaking = false;
-        speakingBubble.classList.add("hidden");
-        enableRecording();
-        URL.revokeObjectURL(audioUrl);
-    };
 }
 
 
@@ -308,6 +421,16 @@ async function startInterview() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ subject: currentSubject })
         });
+
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            console.error("Start interview error:", response.status, errData);
+            recordingStatus.textContent = errData.error || `Server error (${response.status})`;
+            hideSpeakingBubble();
+            recordBtn.classList.add("hidden");
+            startInterviewBtn.classList.remove("hidden");
+            return;
+        }
         
         const contentType = response.headers.get("content-type");
         
@@ -346,6 +469,15 @@ async function submitAnswer() {
             method: "POST",
             body: formData
         });
+
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            console.error("Submit answer error:", response.status, errData);
+            recordingStatus.textContent = errData.error || `Server error (${response.status})`;
+            hideSpeakingBubble();
+            enableRecording();
+            return;
+        }
         
         const contentType = response.headers.get("content-type");
         const isComplete = response.headers.get('X-Interview-Complete') === 'true';

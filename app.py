@@ -66,7 +66,7 @@ def serve_js():
     return send_from_directory(".", "index.js")
 
 
-def stream_audio(text):
+def build_audio_response(text, extra_headers=None):
     BASE_URL = "https://global.api.murf.ai/v1/speech/stream"
     payload = {
         "text": text,
@@ -79,17 +79,32 @@ def stream_audio(text):
 
     headers = {
         "Content-Type": "application/json",
-        "api-key": MURF_API_KEY
+        "api-key": MURF_API_KEY or "",
     }
     response = requests.post(
         BASE_URL,
         headers=headers,
         data=json.dumps(payload),
-        stream=True
+        stream=True,
+        timeout=60,
     )
-    for chunk in response.iter_content(chunk_size=4096):
-        if chunk:
-            yield base64.b64encode(chunk).decode("utf-8") + "\n"
+    if response.status_code != 200:
+        print(f"[Murf API Error] {response.status_code}: {response.text}")
+        return jsonify({
+            "error": "Text-to-speech failed",
+            "status": response.status_code,
+            "question": text,
+        }), 502
+
+    def generate():
+        for chunk in response.iter_content(chunk_size=4096):
+            if chunk:
+                yield base64.b64encode(chunk).decode("utf-8") + "\n"
+
+    resp_headers = {"Content-Type": "text/plain"}
+    if extra_headers:
+        resp_headers.update(extra_headers)
+    return generate(), resp_headers
 
 
 
@@ -115,7 +130,7 @@ def start_interview():
     }, config=config)
     question = response["messages"][-1].content
     print(f"\n[Question {question_count}] {question}")
-    return stream_audio(question), {"Content-Type": "text/plain"}
+    return build_audio_response(question)
 
 def speech_to_text(audio_path) :
         transcriber = aai.Transcriber()
@@ -157,7 +172,7 @@ def submit_answer() :
         config=config
     )
     question = response["messages"][-1].content 
-    return stream_audio(question),{"Content-Type": "text/plain","X-Question-Number" : str(question_count)}
+    return build_audio_response(question, {"X-Question-Number": str(question_count)})
 
 
 FEEDBACK_PROMPT = """Based on our complete interview conversation, provide detailed feedback.
