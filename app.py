@@ -94,7 +94,7 @@ def build_audio_response(text, extra_headers=None):
             "error": "Text-to-speech failed",
             "status": response.status_code,
             "question": text,
-        }), 502
+        }), 502, (extra_headers or {})
 
     def generate():
         for chunk in response.iter_content(chunk_size=4096):

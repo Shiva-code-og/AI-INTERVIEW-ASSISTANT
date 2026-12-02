@@ -130,6 +130,9 @@ function resetToWelcome() {
         currentAudio.pause();
         currentAudio = null;
     }
+    if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+    }
     
     subjectBtns.forEach((btn) => {
         btn.classList.remove("active");
@@ -153,6 +156,47 @@ function resetToWelcome() {
 
 
 // ========== AUDIO FUNCTIONS ==========
+
+function speakWithBrowserTTS(text, onDone) {
+    if (!("speechSynthesis" in window)) {
+        console.warn("Browser speechSynthesis not supported.");
+        hideSpeakingBubble();
+        enableRecording();
+        if (onDone) onDone();
+        return;
+    }
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    const voices = window.speechSynthesis.getVoices();
+    const preferredVoice =
+        voices.find((v) => v.lang.startsWith("en") && /natalie|samantha|victoria|aria|jenny|zira|google us english/i.test(v.name)) ||
+        voices.find((v) => v.lang.startsWith("en"));
+    if (preferredVoice) {
+        utterance.voice = preferredVoice;
+    }
+
+    speakingBubble.classList.remove("hidden");
+    isSpeaking = true;
+    recordBtn.disabled = true;
+    recordingStatus.textContent = "Listening...";
+
+    utterance.onend = () => {
+        isSpeaking = false;
+        speakingBubble.classList.add("hidden");
+        enableRecording();
+        if (onDone) onDone();
+    };
+    utterance.onerror = (e) => {
+        console.error("Browser TTS error:", e);
+        isSpeaking = false;
+        speakingBubble.classList.add("hidden");
+        enableRecording();
+        if (onDone) onDone();
+    };
+
+    window.speechSynthesis.speak(utterance);
+}
 
 function decodeBase64Line(line) {
     const binaryString = atob(line.trim());
@@ -184,6 +228,9 @@ function handleAudioStream(response, onComplete) {
     if (currentAudio) {
         currentAudio.pause();
         currentAudio = null;
+    }
+    if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
     }
 
     const audioEl = new Audio();
@@ -424,6 +471,13 @@ async function startInterview() {
 
         if (!response.ok) {
             const errData = await response.json().catch(() => ({}));
+            if (response.status === 502 && errData.question) {
+                console.warn("Murf TTS unavailable; falling back to browser voice.");
+                speakWithBrowserTTS(errData.question, () => {
+                    endInterviewBtn.disabled = false;
+                });
+                return;
+            }
             console.error("Start interview error:", response.status, errData);
             recordingStatus.textContent = errData.error || `Server error (${response.status})`;
             hideSpeakingBubble();
@@ -470,8 +524,28 @@ async function submitAnswer() {
             body: formData
         });
 
+        const isComplete = response.headers.get('X-Interview-Complete') === 'true';
+        const questionNumber = response.headers.get('X-Question-Number');
+
+        if (questionNumber) {
+            updateQuestionNumber(questionNumber);
+        }
+
         if (!response.ok) {
             const errData = await response.json().catch(() => ({}));
+            if (response.status === 502 && errData.question) {
+                console.warn("Murf TTS unavailable; falling back to browser voice.");
+                recordedBlob = null;
+                recordingChunks = [];
+                speakWithBrowserTTS(errData.question, () => {
+                    if (isComplete) {
+                        showFeedbackSection();
+                    } else {
+                        endInterviewBtn.disabled = false;
+                    }
+                });
+                return;
+            }
             console.error("Submit answer error:", response.status, errData);
             recordingStatus.textContent = errData.error || `Server error (${response.status})`;
             hideSpeakingBubble();
@@ -480,12 +554,6 @@ async function submitAnswer() {
         }
         
         const contentType = response.headers.get("content-type");
-        const isComplete = response.headers.get('X-Interview-Complete') === 'true';
-        const questionNumber = response.headers.get('X-Question-Number');
-        
-        if (questionNumber) {
-            updateQuestionNumber(questionNumber);
-        }
         
         if (contentType && contentType.includes("text/plain")) {
             handleAudioStream(response, () => {
