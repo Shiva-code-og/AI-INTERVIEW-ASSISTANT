@@ -1,9 +1,5 @@
-flask
-flask-cors
-python-dotenv
-requests
-langchain
-langgraph
-langchain-google-genai
-assemblyai
-gunicorn
+Flask>=3.1,<4
+itsdangerous>=2.2,<3
+python-dotenv>=1,<2
+requests>=2.32,<3
+gunicorn>=23; sys_platform != "win32"
